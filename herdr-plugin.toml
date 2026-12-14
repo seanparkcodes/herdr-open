@@ -1,0 +1,39 @@
+id = "agent.hopen"
+name = "hopen"
+version = "1.0.0"
+min_herdr_version = "0.9.5"
+description = "Open file paths and URLs from agent output, also from remote machines"
+platforms = ["macos", "linux"]
+
+[[build]]
+command = ["sh", "scripts/install.sh"]
+
+[[actions]]
+id = "open-link"
+title = "hopen: open clicked link"
+contexts = ["pane"]
+command = ["bin/hopen", "_link"]
+
+[[actions]]
+id = "pick"
+title = "hopen: pick a path or URL on screen"
+contexts = ["pane"]
+command = ["bin/hopen", "_pick"]
+
+[[actions]]
+id = "open-inbox"
+title = "hopen: open files sent from another machine"
+contexts = ["global"]
+command = ["bin/hopen", "_inbox"]
+
+[[link_handlers]]
+id = "file"
+title = "Open file"
+pattern = "^file://"
+action = "open-link"
+
+[[panes]]
+id = "picker"
+title = "hopen"
+placement = "overlay"
+command = ["bin/hopen", "_picker"]

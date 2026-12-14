@@ -1,0 +1,18 @@
+[package]
+name = "hopen"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "herdr-open: open file paths and URLs from agent output, also from remote machines"
+repository = "https://github.com/seanparkcodes/herdr-open"
+publish = false
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+unicode-width = "0.2"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
