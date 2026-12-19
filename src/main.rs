@@ -15,7 +15,7 @@ use detect::Target;
 const HELP: &str = "hopen: open file paths and URLs from agent output, also from remote machines
 
 usage:
-  hopen open <path|url>   open a path, file:// URL or http(s) URL on this machine
+  hopen open <path|url>   open a path, file:// URL or http(s) URL on the machine you sit at
   hopen help              show this help
 
 herdr plugin entry points (run by herdr, not by hand): _link, _pick, _picker, _inbox";

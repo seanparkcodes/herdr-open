@@ -315,7 +315,10 @@ mod tests {
     #[test]
     fn only_remote_relays() {
         let m = machine("laptop", "100.64.0.2");
-        assert_eq!(decide(&[remote("100.64.0.2", 5)], None, &[m.clone()]), Route::Relay(m));
+        assert_eq!(
+            decide(&[remote("100.64.0.2", 5)], None, std::slice::from_ref(&m)),
+            Route::Relay(m)
+        );
     }
 
     #[test]
@@ -328,7 +331,7 @@ mod tests {
     fn local_idle_relays() {
         let m = machine("laptop", "100.64.0.2");
         let c = [Client::Local { age_s: 9 }, remote("100.64.0.2", 5)];
-        assert_eq!(decide(&c, Some(30.0), &[m.clone()]), Route::Relay(m));
+        assert_eq!(decide(&c, Some(30.0), std::slice::from_ref(&m)), Route::Relay(m));
     }
 
     #[test]
@@ -410,7 +413,7 @@ mod tests {
         assert!(same_addr("server", "server"));
         let m = machine("laptop", "100.64.0.2");
         assert_eq!(
-            decide(&[remote("::ffff:100.64.0.2", 1)], None, &[m.clone()]),
+            decide(&[remote("::ffff:100.64.0.2", 1)], None, std::slice::from_ref(&m)),
             Route::Relay(m)
         );
     }
