@@ -58,6 +58,11 @@ pub fn find(rows: &[String], env: &Env) -> Vec<Candidate> {
 const WRAPPERS: &str = "\"'`()[]<>";
 const TRAILING: &str = ".,;:!?";
 
+/// Korean particles and endings written straight after a word. Needed only where the file system
+/// cannot tell them from a name: after a URL, or after a path's final `/`.
+const PARTICLES: &str =
+    "은 는 이 가 을 를 의 에 에서 에는 에서는 에도 로 으로 로는 와 과 도 만 까지 부터 입니다 이며 이고";
+
 #[derive(Debug, Clone, Copy)]
 struct Cell {
     ch: char,
@@ -161,7 +166,7 @@ fn quoted(cells: &[Cell], i: usize) -> Option<(Token, usize)> {
 
 /// `tok` joined with the first token of the next row, when only the joined path exists.
 fn join_wrapped(tok: &Token, next: &Token, env: &Env) -> Option<Candidate> {
-    if !tok.bare || !next.bare || classify(tok, env).is_some_and(|c| c.exists) {
+    if !tok.bare || !next.bare || read(strip(&tok.cells), None, env).is_some_and(|c| c.exists) {
         return None;
     }
     let cells = [tok.cells.as_slice(), next.cells.as_slice()].concat();
@@ -173,13 +178,67 @@ fn join_wrapped(tok: &Token, next: &Token, env: &Env) -> Option<Candidate> {
         },
         env,
     )?;
-    (joined.exists && matches!(joined.target, Target::Path(_))).then_some(joined)
+    // A path that lies in one row alone did not wrap, and must not use up the other row's token.
+    (joined.exists && joined.spans.len() == 2 && matches!(joined.target, Target::Path(_))).then_some(joined)
 }
 
+/// A word is read as it stands; when that names nothing that exists, without the text around it.
 fn classify(tok: &Token, env: &Env) -> Option<Candidate> {
-    let cells = if tok.bare { strip(&tok.cells) } else { &tok.cells[..] };
+    if !tok.bare {
+        return read(&tok.cells, tok.shown.as_deref(), env);
+    }
+    let whole = read(strip(&tok.cells), None, env);
+    if whole.as_ref().is_some_and(|c| c.exists) {
+        return whole;
+    }
+    inner_readings(strip(&tok.cells))
+        .into_iter()
+        .find_map(|cells| read(cells, None, env).filter(|c| c.exists))
+        .or(whole)
+}
+
+/// Shorter readings of a word, longest first: without `**` around it, without a Korean label
+/// before it (`경로:/a`), and without Korean text after it (`/a.png를`). An ASCII label stays,
+/// because `server:/a` names a file on another machine.
+fn inner_readings(word: &[Cell]) -> Vec<&[Cell]> {
+    if word.is_empty() {
+        return Vec::new();
+    }
+    let trim = |s| strip(if word[0].ch == '*' { trim_stars(s) } else { s });
+    let unmarked = &word[word.iter().take_while(|c| c.ch == '*').count()..];
+    let label_end = unmarked.windows(2).position(|w| is_hangul(w[0].ch) && w[1].ch == ':');
+    let after_label = label_end.map(|i| &unmarked[i + 2..]);
+    let mut out = Vec::new();
+    for start in std::iter::once(unmarked).chain(after_label) {
+        let s = trim(start);
+        out.push(s);
+        for end in (1..s.len()).rev().take_while(|&i| is_hangul(s[i].ch)) {
+            // `/docs/새파일` is a missing file, not `/docs/`.
+            if s[end - 1].ch != '/' || is_particle(&s[end..]) {
+                out.push(trim(&s[..end]));
+            }
+        }
+    }
+    out
+}
+
+fn trim_stars(cells: &[Cell]) -> &[Cell] {
+    let end = cells.iter().rposition(|c| c.ch != '*').map_or(0, |i| i + 1);
+    &cells[..end]
+}
+
+fn is_hangul(ch: char) -> bool {
+    ('가'..='힣').contains(&ch)
+}
+
+fn is_particle(cells: &[Cell]) -> bool {
+    PARTICLES.split(' ').any(|p| p == text_of(cells))
+}
+
+/// The path or URL that exactly these cells spell.
+fn read(cells: &[Cell], shown: Option<&[Cell]>, env: &Env) -> Option<Candidate> {
     let text = text_of(cells);
-    let spans = spans_of(tok.shown.as_deref().unwrap_or(cells));
+    let spans = spans_of(shown.unwrap_or(cells));
     if is_url(&text) {
         return Some(Candidate {
             target: Target::Url(text),
@@ -208,13 +267,25 @@ fn classify(tok: &Token, env: &Env) -> Option<Candidate> {
     })
 }
 
-/// Drops leading wrappers and trailing wrappers or punctuation; a URL keeps a `)` that closes a `(` in it.
+/// Drops leading wrappers and trailing wrappers or punctuation; a URL keeps a `)` that closes a
+/// `(` in it and loses a Korean particle after it.
 fn strip(cells: &[Cell]) -> &[Cell] {
     let start = cells
         .iter()
         .position(|c| !WRAPPERS.contains(c.ch))
         .unwrap_or(cells.len());
-    let mut s = &cells[start..];
+    let mut s = trim_end(&cells[start..]);
+    if is_url(&text_of(s)) {
+        let end = s.iter().rposition(|c| !is_hangul(c.ch)).map_or(0, |i| i + 1);
+        let before = s[end - 1].ch;
+        if (before.is_ascii_alphanumeric() || before == '/' || WRAPPERS.contains(before)) && is_particle(&s[end..]) {
+            s = trim_end(&s[..end]);
+        }
+    }
+    s
+}
+
+fn trim_end(mut s: &[Cell]) -> &[Cell] {
     let url = is_url(&text_of(s));
     while let Some(last) = s.last() {
         let drop = match last.ch {
@@ -270,6 +341,10 @@ mod tests {
         "/home/u/스크린샷 1.png",
         "/home/u/p/src/main.rs",
         "/home/u/very/long/dir/name.png",
+        "/home/u/docs",
+        "/home/u/보고서",
+        "/home/u/보고서의",
+        "/home/u/보고서최종.png",
     ];
 
     fn run_in(cwd: &str, rows: &[&str]) -> Vec<Candidate> {
@@ -349,5 +424,92 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].target, path("/home/u/very/long/dir/name.png"));
         assert_eq!(c[0].spans, [span(0, 7, 24), span(1, 2, 6)]);
+    }
+    #[test]
+    fn korean_particle_after_path_dropped() {
+        for (row, want, at) in [
+            ("/home/u/a.jpg를 저장", "/home/u/a.jpg", span(0, 0, 13)),
+            ("(/home/u/a.jpg)에 저장", "/home/u/a.jpg", span(0, 1, 13)),
+            ("p/src/main.rs를 수정", "/home/u/p/src/main.rs", span(0, 0, 13)),
+            ("`p/src/main.rs`에서는", "/home/u/p/src/main.rs", span(0, 1, 13)),
+            ("p/src/main.rs:12입니다.", "/home/u/p/src/main.rs", span(0, 0, 16)),
+            ("/home/u/보고서를 저장", "/home/u/보고서", span(0, 0, 14)),
+            ("/home/u/docs/에 저장", "/home/u/docs", span(0, 0, 13)),
+        ] {
+            let c = run(&[row]);
+            assert_eq!(c.len(), 1, "{row}");
+            assert_eq!(c[0].target, path(want), "{row}");
+            assert!(c[0].exists, "{row}");
+            assert_eq!(c[0].spans, [at], "{row}");
+        }
+    }
+    #[test]
+    fn existing_korean_name_kept_whole() {
+        let c = run(&["/home/u/보고서를 /home/u/보고서의"]);
+        assert_eq!(c[0].target, path("/home/u/보고서"));
+        assert_eq!(c[1].target, path("/home/u/보고서의"));
+    }
+    #[test]
+    fn missing_korean_name_is_not_its_directory() {
+        let c = run(&["/home/u/docs/새파일"]);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].target, path("/home/u/docs/새파일"));
+        assert!(!c[0].exists);
+    }
+    #[test]
+    fn korean_label_before_path_dropped() {
+        let c = run(&["경로:/home/u/a.jpg"]);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].target, path("/home/u/a.jpg"));
+        assert_eq!(c[0].spans, [span(0, 5, 13)]);
+    }
+    #[test]
+    fn remote_copy_address_is_not_a_local_path() {
+        assert!(run(&["server:/home/u/a.jpg"]).is_empty());
+    }
+    #[test]
+    fn bold_markers_dropped() {
+        for row in ["**/home/u/a.jpg**", "**/home/u/a.jpg**를"] {
+            let c = run(&[row]);
+            assert_eq!(c.len(), 1, "{row}");
+            assert_eq!(c[0].target, path("/home/u/a.jpg"), "{row}");
+            assert_eq!(c[0].spans, [span(0, 2, 13)], "{row}");
+        }
+    }
+    #[test]
+    fn korean_particle_after_url_dropped() {
+        for (row, want) in [
+            ("https://example.com/x를 확인", "https://example.com/x"),
+            ("(https://example.com/x)에서", "https://example.com/x"),
+            ("https://example.com/wiki/한국어", "https://example.com/wiki/한국어"),
+            ("https://example.com/?q=가", "https://example.com/?q=가"),
+        ] {
+            let c = run(&[row]);
+            assert_eq!(c.len(), 1, "{row}");
+            assert_eq!(c[0].target, Target::Url(want.into()), "{row}");
+        }
+    }
+    #[test]
+    fn wrapped_path_with_particle_joined() {
+        let c = run(&["  /home/u/very/long/dir/na", "  me.png를 저장"]);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].target, path("/home/u/very/long/dir/name.png"));
+        assert_eq!(c[0].spans, [span(0, 2, 24), span(1, 2, 6)]);
+    }
+    #[test]
+    fn wrapped_korean_name_wins_over_its_shorter_start() {
+        let c = run(&["  /home/u/보고서최", "  종.png"]);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].target, path("/home/u/보고서최종.png"));
+    }
+    #[test]
+    fn particle_at_line_end_keeps_the_next_line() {
+        let c = run(&["/home/u/a.jpg를", "/home/u/b.png를"]);
+        let targets: Vec<_> = c.iter().map(|c| c.target.clone()).collect();
+        assert_eq!(targets, [path("/home/u/a.jpg"), path("/home/u/b.png")]);
+    }
+    #[test]
+    fn words_of_only_punctuation_ignored() {
+        assert!(run(&["() ** ... * 를 경로: **경로:** :"]).is_empty());
     }
 }

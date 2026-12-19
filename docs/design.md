@@ -127,6 +127,9 @@ The action `pick` runs on the focused pane's server:
 2. It finds candidates: absolute paths, `~/` paths, `./` and `../` paths, and bare relative
    paths with a `/` that exist relative to the pane's cwd, plus `http(s)` URLs. It strips
    surrounding quotes, brackets, backticks and trailing punctuation. It drops `:line:col`.
+   When a word as it stands names nothing that exists, it is also read without `**` around it, a
+   Korean label before it (`경로:/a.png`) or Korean text after it (`/a.png를`). An ASCII label
+   stays: `server:/a.png` is a file on another machine.
    Candidates that do not exist are kept and marked, so the person sees why nothing opens.
    A path a long line wraps is matched across the wrap when the joined text exists.
 3. It opens the plugin pane `picker` as an overlay over the pane, zoomed. The overlay redraws
@@ -213,7 +216,7 @@ If `T` does not have hopen installed, `invoke` fails, and `S` shows a notificati
 ```toml
 id = "agent.hopen"
 name = "hopen"
-version = "1.0.0"
+version = "1.0.1"
 min_herdr_version = "0.9.5"
 description = "Open file paths and URLs from agent output, also from remote machines"
 platforms = ["macos", "linux"]
@@ -263,8 +266,8 @@ The repository is `seanparkcodes/herdr-open`, MIT licensed.
 
 Rust, single binary, the same shape as the other herdr plugins (herdr-accounts,
 herdr-worktree): `Cargo.toml`, `herdr-plugin.toml`, `scripts/install.sh` building or downloading
-`bin/hopen`, tests under `tests/`, a release workflow that builds macOS and Linux on version
-tags. The version lives in `Cargo.toml`, `Cargo.lock` and `herdr-plugin.toml`.
+`bin/hopen`, unit tests beside the code, behaviour checks in `test/guards.sh`, a release
+workflow that builds macOS and Linux on version tags. The version lives in `Cargo.toml`, `Cargo.lock` and `herdr-plugin.toml`.
 
 Modules:
 
