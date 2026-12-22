@@ -2,6 +2,7 @@
 
 mod detect;
 mod dispatch;
+mod edit;
 mod herdr;
 mod link;
 mod open;
