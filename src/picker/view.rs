@@ -196,6 +196,7 @@ mod tests {
             spans: vec![Span { row, col, width }],
             exists: true,
             line: None,
+            pane: None,
         }
     }
 

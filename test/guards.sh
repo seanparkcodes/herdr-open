@@ -43,6 +43,17 @@ fi
 if [ "\$*" = "pane get p1" ]; then
   echo '{"result":{"pane":{"pane_id":"p1","workspace_id":"w1","cwd":"$T/src"}}}'
 fi
+# Two panes side by side in one tab; p2 is hopen's editor, beside the agent in p1.
+if [ "\$*" = "pane get p2" ]; then
+  echo '{"result":{"pane":{"pane_id":"p2","workspace_id":"w1","cwd":"$T"}}}'
+fi
+if [ "\$*" = "pane layout --pane p2" ]; then
+  echo '{"result":{"layout":{"area":{"x":0,"y":0,"width":80,"height":4},"focused_pane_id":"p2","zoomed":false,"panes":[{"pane_id":"p1","rect":{"x":0,"y":0,"width":40,"height":4}},{"pane_id":"p2","rect":{"x":41,"y":0,"width":39,"height":4}}]}}}'
+fi
+case "\$*" in
+  "pane read p1 "*) printf 'wrote ./note.md\n' ;;
+  "pane read p2 "*) printf '  1 see https://example.com/doc\n' ;;
+esac
 STUB
 # ps: no herdr clients, unless $T/bridge holds an address: then one remote-client bridge whose
 # SSH_CONNECTION (read with `ps -E`) starts with that address. $T/local adds a local client.
@@ -206,6 +217,13 @@ pkill -f "sleep 3141" 2>/dev/null
 echo "no-such-editor-hopen" > "$T/editor"
 : > "$T/calls.log"
 check "a missing editor is reported, not silent" 'HOPEN_FILE=$T/src/note.md SHELL=$T/fake/shell "$BIN" _editor </dev/null >/dev/null 2>&1; grep -q "^herdr notification show hopen --body could not run the editor" "$T/calls.log"'
+# The picker reads every pane of the tab, not only the focused one, and covers the tab.
+: > "$T/calls.log"
+mkdir -p "$T/state"
+HERDR_PLUGIN_STATE_DIR=$T/state HERDR_PLUGIN_CONTEXT_JSON='{"focused_pane_id":"p2"}' "$BIN" _pick >/dev/null 2>&1
+PICK=$(ls "$T/state"/pick-*.json 2>/dev/null | head -1)
+check "pick finds paths in every pane of the tab" '[ -n "$PICK" ] && grep -qF "\"path\":\"$T/src/note.md\"" "$PICK" && grep -qF "\"pane\":\"p1\"" "$PICK" && grep -qF "https://example.com/doc" "$PICK" && grep -qF "\"pane\":\"p2\"" "$PICK"'
+check "pick covers the tab, opened on the focused pane" 'grep -qF "herdr plugin pane open --plugin agent.hopen --entrypoint picker --placement zoomed --target-pane p2 --focus --env HOPEN_PICK=" "$T/calls.log"'
 if [ "$(uname)" = Darwin ]; then
   echo 100.64.0.2 > "$T/bridge"
   rm -rf "$CACHE/files"

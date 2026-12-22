@@ -23,6 +23,8 @@ pub struct Candidate {
     pub exists: bool,
     /// The `:N` the path was written with, if it named a line.
     pub line: Option<u32>,
+    /// The pane it was found in, once the picker knows.
+    pub pane: Option<String>,
 }
 
 pub struct Env<'a> {
@@ -247,6 +249,7 @@ fn read(cells: &[Cell], shown: Option<&[Cell]>, env: &Env) -> Option<Candidate> 
             spans,
             exists: true,
             line: None,
+            pane: None,
         });
     }
     let (path, bare_relative) = if text.starts_with('/') && !text.trim_matches('/').is_empty() {
@@ -268,6 +271,7 @@ fn read(cells: &[Cell], shown: Option<&[Cell]>, env: &Env) -> Option<Candidate> 
         spans,
         exists,
         line,
+        pane: None,
     })
 }
 
