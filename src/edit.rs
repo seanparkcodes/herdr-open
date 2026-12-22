@@ -54,9 +54,18 @@ pub fn parse_config(text: &str) -> Result<Placement, String> {
     }
 }
 
-/// Where this machine opens editors, from `config.json` in the plugin's config directory.
+/// Where this machine opens editors, from `config.json` in the plugin's config directory. herdr
+/// names that directory to plugin actions only; `hopen open` in a shell asks herdr for it.
 pub fn configured() -> Placement {
-    let Some(dir) = util::var("HERDR_PLUGIN_CONFIG_DIR") else {
+    let dir = util::var("HERDR_PLUGIN_CONFIG_DIR").or_else(|| {
+        let (ok, out) = util::run(
+            Command::new(herdr::bin()).args(["plugin", "config-dir", herdr::PLUGIN_ID]),
+            None,
+        );
+        let dir = String::from_utf8_lossy(&out).trim().to_string();
+        (ok && !dir.is_empty()).then_some(dir)
+    });
+    let Some(dir) = dir else {
         return Placement::Split;
     };
     let Ok(text) = fs::read_to_string(PathBuf::from(dir).join("config.json")) else {

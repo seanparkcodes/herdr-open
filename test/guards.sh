@@ -37,6 +37,9 @@ fi
 if [ "\$*" = "machine list --json" ]; then
   echo '[{"label":"laptop","target":"laptop","enabled":true}]'
 fi
+if [ "\$*" = "plugin config-dir agent.hopen" ]; then
+  echo "$T/cfg"
+fi
 if [ "\$*" = "pane get p1" ]; then
   echo '{"result":{"pane":{"pane_id":"p1","workspace_id":"w1","cwd":"$T/src"}}}'
 fi
@@ -177,7 +180,12 @@ check "image click still opens in its app" 'HERDR_PLUGIN_CONTEXT_JSON=$ctx link 
 : > "$T/calls.log"
 check "open of a text file outside herdr uses the opener" 'run open "$T/src/note.md" >/dev/null && grep -qx "$OPENER $T/src/note.md" "$T/calls.log" && ! grep -q "entrypoint editor" "$T/calls.log"'
 : > "$T/calls.log"
+rm -f "$T/cfg/config.json"
 check "open of a text file inside herdr opens an editor" 'HERDR_PANE_ID=p1 run open "$T/src/note.md:3" >/dev/null && grep -qF "$EDITOR_OPEN --placement split --target-pane p1" "$T/calls.log" && grep -qF "HOPEN_LINE=3" "$T/calls.log"'
+echo '{"open_in":"tab"}' > "$T/cfg/config.json"
+: > "$T/calls.log"
+check "open from a shell reads the config through herdr" 'HERDR_PANE_ID=p1 run open "$T/src/note.md" >/dev/null && grep -qF "$EDITOR_OPEN --placement tab --workspace w1" "$T/calls.log"'
+rm -f "$T/cfg/config.json"
 echo "vim --wait" > "$T/editor"
 : > "$T/calls.log"
 check "editor pane runs the shell's editor at the line" 'HOPEN_FILE=$T/src/note.md HOPEN_LINE=12 SHELL=$T/fake/shell "$BIN" _editor </dev/null && grep -qx "vim --wait +12 $T/src/note.md" "$T/calls.log"'
