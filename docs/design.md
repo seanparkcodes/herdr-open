@@ -124,10 +124,12 @@ herdr.
 
 The action `pick` runs on the focused pane's server:
 
-1. It reads the pane's visible text with `pane get` (for the viewport height) and
-   `pane read --source visible`, so hint and click positions match the screen cells. Capture
-   happens here, before the overlay opens. Capturing from inside the overlay deadlocks.
-2. It finds candidates: absolute paths, `~/` paths, `./` and `../` paths, and bare relative
+1. It reads the focused tab's layout with `pane layout --pane <focused>`: the tab's area and each
+   visible pane's rect (only the focused pane when the tab is zoomed). For each pane it reads the
+   visible text with `pane read --source visible`, keeping the rect's height, and its cwd with
+   `pane get`. Capture happens here, before the picker opens. Capturing from inside the picker
+   deadlocks.
+2. In each pane it finds candidates: absolute paths, `~/` paths, `./` and `../` paths, and bare relative
    paths with a `/` that exist relative to the pane's cwd, plus `http(s)` URLs. It strips
    surrounding quotes, brackets, backticks and trailing punctuation. It splits off `:line:col`
    and keeps the line.
@@ -136,16 +138,21 @@ The action `pick` runs on the focused pane's server:
    stays: `server:/a.png` is a file on another machine.
    Candidates that do not exist are kept and marked, so the person sees why nothing opens.
    A path a long line wraps is matched across the wrap when the joined text exists.
-3. It opens the plugin pane `picker` as an overlay over the pane, zoomed. The overlay redraws
-   the captured screen and puts a short hint (`a`, `s`, `d`, … then two letters) before each
-   candidate.
-4. The person presses a hint, or clicks a candidate. The overlay enables SGR mouse reporting
+   Each candidate is moved to its pane's place in the tab and remembers that pane, so the
+   chosen one opens beside the pane it was seen in, in that pane's cwd.
+3. It draws every pane's rows at its rect into one screen of the tab's size, each cut at its
+   rect's right edge, and opens the plugin pane `picker` with `--placement zoomed --target-pane
+   <focused>`, so it covers the whole tab. herdr 0.9.5 opens an overlay or popup only over the
+   active pane and refuses a target pane for them; a zoomed plugin pane takes one and lands in its
+   tab, and the tab un-zooms when it closes. The picker redraws the captured tab and puts a short
+   hint (`a`, `s`, `d`, … then two letters) before each candidate.
+4. The person presses a hint, or clicks a candidate. The picker enables SGR mouse reporting
    (`\e[?1000;1006h`), so a plain click works. Esc or `q` closes it. Hints match regardless of
    case. A hint whose last key is uppercase asks for a tab, a lowercase one for a split, and a
    click leaves the choice to the config.
-5. The chosen candidate goes to `open_target`, and the overlay closes.
+5. The chosen candidate goes to `open_target`, and the picker closes.
 
-The candidate list, the captured screen and the captured pane's id go to the overlay in a file under the plugin's state
+The candidate list (each with its pane's id) and the captured tab go to the picker in a file under the plugin's state
 directory, keyed by a random id passed in the pane's environment.
 
 ### Editing text files
@@ -262,7 +269,7 @@ If `T` does not have hopen installed, `invoke` fails, and `S` shows a notificati
 ```toml
 id = "agent.hopen"
 name = "hopen"
-version = "1.1.1"
+version = "1.2.0"
 min_herdr_version = "0.9.5"
 description = "Open file paths and URLs from agent output, also from remote machines"
 platforms = ["macos", "linux"]
@@ -330,7 +337,7 @@ Modules:
 - `relay`: copy, request and invoke.
 - `open`: opening on this machine.
 - `edit`: text detection, the editor pane and its config.
-- `picker`: the overlay.
+- `picker`: the picker, which covers the tab.
 - `herdr`: calls to the herdr CLI through `HERDR_BIN_PATH`.
 
 ## Testing
@@ -348,4 +355,4 @@ Modules:
   one SSH connection per saved machine and pull requests, the way
   [herdr-link-opener](https://github.com/bhoov/herdr-link-opener) relays URLs. It needs a resident
   process, so it stays out until someone needs it.
-- Previews in the overlay (image thumbnails, file size).
+- Previews in the picker (image thumbnails, file size).

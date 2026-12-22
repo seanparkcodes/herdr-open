@@ -1,4 +1,4 @@
-//! The hotkey picker: `_pick` captures the focused pane, `_picker` is the overlay that chooses.
+//! The hotkey picker: `_pick` captures the focused tab's panes, `_picker` covers the tab and chooses.
 
 mod screen;
 mod view;

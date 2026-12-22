@@ -42,7 +42,7 @@ command = "agent.hopen.pick"
 description = "hopen: pick a path or URL"
 ```
 
-The key shows every path and URL on screen with a short hint. Type the hint or click the target. Esc or `q` cancels. Targets that do not exist are marked.
+The key shows every path and URL in the current tab with a short hint, from every pane you can see, not only the focused one. So with hopen's editor open beside an agent, the agent's paths can still be picked. A zoomed pane shows only itself. Type the hint or click the target. Esc or `q` cancels. Targets that do not exist are marked.
 
 For a text file, a lowercase hint (`a`) opens the editor in a split pane and an uppercase hint (`Shift+A`) opens it in a new tab. A click uses the default from the config file (see "Text files").
 
