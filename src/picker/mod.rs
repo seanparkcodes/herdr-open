@@ -216,8 +216,8 @@ fn height() -> usize {
 }
 
 /// Shows the overlay until a hint is typed in full (its index and placement) or a candidate is
-/// clicked (its index; the placement is left to the config), or the person cancels (None). Err when there is no terminal to show it on. The terminal is restored
-/// before this returns.
+/// clicked (its index; the placement is left to the config), or the person cancels (None). Err
+/// when there is no terminal to show it on. The terminal is restored before this returns.
 fn choose(rows: &[String], cands: &[Candidate]) -> Result<Option<(usize, Option<Placement>)>, String> {
     let _term = Term::raw().ok_or("the picker has no terminal to draw on")?;
     let hints = view::hints(cands.len());
