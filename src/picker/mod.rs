@@ -11,6 +11,8 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::detect::{self, Candidate, Env, Span, Target};
+use crate::dispatch::Request;
+use crate::edit::Placement;
 use crate::{dispatch, herdr, relay, util};
 
 /// `_pick`: captures the focused pane's screen, finds its paths and URLs, and opens the overlay.
@@ -54,7 +56,7 @@ pub fn pick() {
         util::private_dir(&dir);
     }
     let file = dir.join(format!("pick-{}.json", util::random_hex(8)));
-    util::write_private(&file, encode(&rows, &cwd, &cands).to_string().as_bytes());
+    util::write_private(&file, encode(&rows, &cwd, pane, &cands).to_string().as_bytes());
     let mut env_arg = OsString::from("HOPEN_PICK=");
     env_arg.push(&file);
     let (opened, _) = util::run(
@@ -85,9 +87,15 @@ fn run_picker() -> Result<(), String> {
     let text = fs::read_to_string(&file);
     let _ = fs::remove_file(&file);
     let state = text.ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    let (rows, mut cands) = state.as_ref().and_then(decode).ok_or("unreadable pick file")?;
-    if let Some(i) = choose(&rows, &cands)? {
-        dispatch::open_target(cands.swap_remove(i).target);
+    let (rows, pane, mut cands) = state.as_ref().and_then(decode).ok_or("unreadable pick file")?;
+    if let Some((i, how)) = choose(&rows, &cands)? {
+        let c = cands.swap_remove(i);
+        let req = Request {
+            line: c.line,
+            how,
+            origin: Some(pane),
+        };
+        dispatch::open_target(c.target, req);
     }
     Ok(())
 }
@@ -111,12 +119,13 @@ fn checked_file(dir: &Path, given: &Path) -> Option<PathBuf> {
     (parent == fs::canonicalize(dir).ok()?).then(|| parent.join(name))
 }
 
-fn encode(rows: &[String], cwd: &Path, cands: &[Candidate]) -> Value {
+/// The pick file: the captured rows, the pane they came from and the candidates on them.
+fn encode(rows: &[String], cwd: &Path, pane: &str, cands: &[Candidate]) -> Value {
     let cands: Vec<Value> = cands
         .iter()
         .map(|c| {
             let spans: Vec<Value> = c.spans.iter().map(|s| json!([s.row, s.col, s.width])).collect();
-            let mut v = json!({ "spans": spans, "exists": c.exists });
+            let mut v = json!({ "spans": spans, "exists": c.exists, "line": c.line });
             match &c.target {
                 Target::Path(p) => v["path"] = json!(p.to_string_lossy()),
                 Target::Url(u) => v["url"] = json!(u),
@@ -124,10 +133,10 @@ fn encode(rows: &[String], cwd: &Path, cands: &[Candidate]) -> Value {
             v
         })
         .collect();
-    json!({ "rows": rows, "cwd": cwd.to_string_lossy(), "candidates": cands })
+    json!({ "rows": rows, "cwd": cwd.to_string_lossy(), "pane": pane, "candidates": cands })
 }
 
-fn decode(v: &Value) -> Option<(Vec<String>, Vec<Candidate>)> {
+fn decode(v: &Value) -> Option<(Vec<String>, String, Vec<Candidate>)> {
     let rows = v["rows"]
         .as_array()?
         .iter()
@@ -158,10 +167,11 @@ fn decode(v: &Value) -> Option<(Vec<String>, Vec<Candidate>)> {
                 target,
                 spans,
                 exists: c["exists"].as_bool()?,
+                line: c["line"].as_u64().and_then(|n| u32::try_from(n).ok()),
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    Some((rows, cands))
+    Some((rows, v["pane"].as_str()?.to_string(), cands))
 }
 
 /// Raw mode on the alternate screen with mouse reporting; dropping it restores the terminal.
@@ -205,10 +215,10 @@ fn height() -> usize {
     }
 }
 
-/// Shows the overlay until a hint is typed in full or a candidate is clicked (its index), or the
-/// person cancels (None). Err when there is no terminal to show it on. The terminal is restored
-/// before this returns.
-fn choose(rows: &[String], cands: &[Candidate]) -> Result<Option<usize>, String> {
+/// Shows the overlay until a hint is typed in full (its index and placement) or a candidate is
+/// clicked (its index; the placement is left to the config), or the person cancels (None). Err
+/// when there is no terminal to show it on. The terminal is restored before this returns.
+fn choose(rows: &[String], cands: &[Candidate]) -> Result<Option<(usize, Option<Placement>)>, String> {
     let _term = Term::raw().ok_or("the picker has no terminal to draw on")?;
     let hints = view::hints(cands.len());
     let mut typed = String::new();
@@ -217,7 +227,7 @@ fn choose(rows: &[String], cands: &[Candidate]) -> Result<Option<usize>, String>
         let body = height().saturating_sub(1).max(1);
         let (text, hits) = view::render(rows, cands, &hints, body);
         print!(
-            "\x1b[H\x1b[2J{text}\r\n\x1b[7m hopen  {} targets · key or click · q cancels \x1b[0m",
+            "\x1b[H\x1b[2J{text}\r\n\x1b[7m hopen  {} targets · key or click · Shift+key: new tab · q cancels \x1b[0m",
             cands.len()
         );
         let _ = std::io::stdout().flush();
@@ -233,17 +243,12 @@ fn choose(rows: &[String], cands: &[Candidate]) -> Result<Option<usize>, String>
                 view::Input::Cancel => return Ok(None),
                 view::Input::Click { row, col } => {
                     if let Some(i) = view::hit(&hits, row, col) {
-                        return Ok(Some(i));
+                        return Ok(Some((i, None)));
                     }
                 }
                 view::Input::Key(c) => {
-                    typed.push(c);
-                    if !hints.iter().any(|h| h.starts_with(&typed)) {
-                        // A key that continues no hint starts over from itself.
-                        typed = c.to_string();
-                    }
-                    if let Some(i) = hints.iter().position(|h| *h == typed) {
-                        return Ok(Some(i));
+                    if let Some((i, how)) = view::type_key(&hints, &mut typed, c) {
+                        return Ok(Some((i, Some(how))));
                     }
                 }
                 view::Input::Other => {}
@@ -281,6 +286,7 @@ mod tests {
                     },
                 ],
                 exists: false,
+                line: Some(7),
             },
             Candidate {
                 target: Target::Url("https://example.com/x".into()),
@@ -290,11 +296,12 @@ mod tests {
                     width: 21,
                 }],
                 exists: true,
+                line: None,
             },
         ];
-        let text = encode(&rows, Path::new("/home/u"), &cands).to_string();
+        let text = encode(&rows, Path::new("/home/u"), "w1:p2", &cands).to_string();
         let back = decode(&serde_json::from_str(&text).unwrap()).unwrap();
-        assert_eq!(back, (rows, cands));
+        assert_eq!(back, (rows, "w1:p2".to_string(), cands));
     }
 
     #[test]

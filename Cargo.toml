@@ -1,6 +1,6 @@
 [package]
 name = "hopen"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2024"
 license = "MIT"
 description = "herdr-open: open file paths and URLs from agent output, also from remote machines"

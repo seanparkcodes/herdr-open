@@ -97,10 +97,12 @@ herdr's saved machines let one client show panes from several servers over SSH.
 
 ## How it works
 
-Every trigger ends in one function, `open_target(target, context)`. `target` is a local path or
-an `http(s)` URL. `open_target` first decides where to open (see "Where to open"). If that is
-the machine hopen runs on, it opens the target there. Otherwise it relays the target to the other
-machine.
+Every trigger ends in one function, `open_target(target, request)`. `target` is a local path or
+an `http(s)` URL. `request` carries the line the path named, the placement the picker chose and
+the pane the click came from. A text file clicked in a pane opens in an editor beside that pane
+(see "Editing text files"). For anything else, `open_target` decides where to open (see "Where to
+open"). If that is the machine hopen runs on, it opens the target there. Otherwise it relays the
+target to the other machine.
 
 ### Ctrl+click (main path)
 
@@ -114,8 +116,9 @@ action = "open-link"
 
 `open-link` reads `HERDR_PLUGIN_CLICKED_URL`, percent-decodes the path, and drops a host part
 equal to `localhost` or empty. A `file://` URL with another host is refused, since hopen cannot
-tell which machine it names. It removes a trailing `:line` or `:line:col` when the path with it
-does not exist. `http(s)` links are left to herdr.
+tell which machine it names. When the path with a trailing `:line` or `:line:col` does not
+exist, it splits that suffix off and keeps the line for an editor. `http(s)` links are left to
+herdr.
 
 ### Hotkey (fallback)
 
@@ -126,7 +129,8 @@ The action `pick` runs on the focused pane's server:
    happens here, before the overlay opens. Capturing from inside the overlay deadlocks.
 2. It finds candidates: absolute paths, `~/` paths, `./` and `../` paths, and bare relative
    paths with a `/` that exist relative to the pane's cwd, plus `http(s)` URLs. It strips
-   surrounding quotes, brackets, backticks and trailing punctuation. It drops `:line:col`.
+   surrounding quotes, brackets, backticks and trailing punctuation. It splits off `:line:col`
+   and keeps the line.
    When a word as it stands names nothing that exists, it is also read without `**` around it, a
    Korean label before it (`경로:/a.png`) or Korean text after it (`/a.png를`). An ASCII label
    stays: `server:/a.png` is a file on another machine.
@@ -136,11 +140,51 @@ The action `pick` runs on the focused pane's server:
    the captured screen and puts a short hint (`a`, `s`, `d`, … then two letters) before each
    candidate.
 4. The person presses a hint, or clicks a candidate. The overlay enables SGR mouse reporting
-   (`\e[?1000;1006h`), so a plain click works. Esc or `q` closes it.
+   (`\e[?1000;1006h`), so a plain click works. Esc or `q` closes it. Hints match regardless of
+   case. A hint whose last key is uppercase asks for a tab, a lowercase one for a split, and a
+   click leaves the choice to the config.
 5. The chosen candidate goes to `open_target`, and the overlay closes.
 
-The candidate list and the captured screen go to the overlay in a file under the plugin's state
+The candidate list, the captured screen and the captured pane's id go to the overlay in a file under the plugin's state
 directory, keyed by a random id passed in the pane's environment.
+
+### Editing text files
+
+A target is a text file when it is a regular file, its first 8 KiB have no NUL and read as UTF-8,
+and its extension is not `html`, `htm`, `svg` or `pdf`. A character may be cut only by the 8 KiB
+limit, not by the end of the file. The check uses the real path after resolving symlinks.
+
+When the request names a pane, a text file never takes the route below. hopen runs on the pane's
+server, so the editor opens the original there, wherever the person sits.
+
+- `herdr pane get <pane>` gives the pane's workspace and cwd.
+- `herdr plugin pane open --entrypoint editor --cwd <pane cwd> --focus --env HOPEN_FILE=<path>
+  [--env HOPEN_LINE=<n>]` opens the editor. A split adds `--placement split --target-pane <pane>
+  --direction right`; a tab adds `--placement tab --workspace <workspace>`.
+- Measured on herdr 0.9.5: a split lands in the target pane's tab; a tab placement refuses a
+  target pane or direction; a plugin pane or tab closes when its process exits; the pane's cwd
+  defaults to the plugin directory unless `--cwd` is given.
+- The pane comes from the action context's `focused_pane_id` for a Ctrl+click, from
+  `HERDR_PANE_ID` for `hopen open`, and from the captured pane for the picker.
+- The placement comes from the picker's hint case. Otherwise it comes from `config.json` in
+  the plugin's config directory: `{"open_in": "split" | "tab"}`. herdr names that directory in
+  `HERDR_PLUGIN_CONFIG_DIR` to plugin actions only, so `hopen open` in a shell asks
+  `herdr plugin config-dir agent.hopen`. A missing file means split. A bad
+  value shows a notification and means split.
+- If `pane get` fails, the target takes the route below. If the editor pane cannot open, a
+  notification says so; the default app is not tried instead.
+
+`_editor` runs in the plugin pane:
+
+1. It asks `$SHELL -ic` for `$VISUAL`, `$EDITOR` and `$PATH`, written to a private file, since the
+   herdr server may not have read `~/.zshrc`. The shell runs in a session of its own, so it
+   cannot take the pane's terminal. It has 10 seconds; then its whole process group is killed
+   and the server's own `$VISUAL`/`$EDITOR` are used.
+2. It runs `sh -c 'exec $HOPEN_EDITOR "$@"' sh [+N] <path>` with the first non-empty editor
+   (`vim` if none) and the shell's `PATH`. Only the person's own editor string is shell text, and
+   it is split on spaces without quote handling; the path and line are arguments.
+3. `+N` goes only to `vi`, `vim`, `nvim`, `nano`, `emacs`, `micro` and `kak`.
+4. If the editor cannot be run (exit 126 or 127), the pane shows why and waits for Enter.
 
 ### Opening on this machine
 
@@ -216,7 +260,7 @@ If `T` does not have hopen installed, `invoke` fails, and `S` shows a notificati
 ```toml
 id = "agent.hopen"
 name = "hopen"
-version = "1.0.1"
+version = "1.1.0"
 min_herdr_version = "0.9.5"
 description = "Open file paths and URLs from agent output, also from remote machines"
 platforms = ["macos", "linux"]
@@ -253,6 +297,12 @@ id = "picker"
 title = "hopen"
 placement = "overlay"
 command = ["bin/hopen", "_picker"]
+
+[[panes]]
+id = "editor"
+title = "edit"
+placement = "split"
+command = ["bin/hopen", "_editor"]
 ```
 
 The hotkey is the user's choice, bound in herdr's `config.toml` to the `pick` action. The README
@@ -277,6 +327,7 @@ Modules:
   passed in. Pure, table-tested.
 - `relay`: copy, request and invoke.
 - `open`: opening on this machine.
+- `edit`: text detection, the editor pane and its config.
 - `picker`: the overlay.
 - `herdr`: calls to the herdr CLI through `HERDR_BIN_PATH`.
 

@@ -21,6 +21,8 @@ pub struct Candidate {
     pub target: Target,
     pub spans: Vec<Span>,
     pub exists: bool,
+    /// The `:N` the path was written with, if it named a line.
+    pub line: Option<u32>,
 }
 
 pub struct Env<'a> {
@@ -244,6 +246,7 @@ fn read(cells: &[Cell], shown: Option<&[Cell]>, env: &Env) -> Option<Candidate> 
             target: Target::Url(text),
             spans,
             exists: true,
+            line: None,
         });
     }
     let (path, bare_relative) = if text.starts_with('/') && !text.trim_matches('/').is_empty() {
@@ -258,12 +261,13 @@ fn read(cells: &[Cell], shown: Option<&[Cell]>, env: &Env) -> Option<Candidate> 
         return None;
     };
     // `components` drops `.` segments, so `./a` under `/w` becomes `/w/a`.
-    let path = crate::link::strip_location(&path.components().collect::<PathBuf>(), env.exists);
+    let (path, line) = crate::link::split_location(&path.components().collect::<PathBuf>(), env.exists);
     let exists = (env.exists)(&path);
     (exists || !bare_relative).then_some(Candidate {
         target: Target::Path(path),
         spans,
         exists,
+        line,
     })
 }
 
@@ -406,6 +410,7 @@ mod tests {
         let c = run_in("/home/u/p", &["src/main.rs:12:3"]);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].target, path("/home/u/p/src/main.rs"));
+        assert_eq!(c[0].line, Some(12));
         assert!(c[0].exists);
     }
     #[test]

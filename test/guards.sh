@@ -9,7 +9,7 @@ BIN=$PWD/target/release/hopen
 T=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 export HOME=$T/home
-unset HERDR_ACTIVE_PANE_ID HERDR_PANE_ID HERDR_PLUGIN_CONTEXT_JSON XDG_DATA_HOME XDG_CACHE_HOME
+unset HERDR_ACTIVE_PANE_ID HERDR_PANE_ID HERDR_PLUGIN_CONTEXT_JSON HERDR_PLUGIN_CONFIG_DIR XDG_DATA_HOME XDG_CACHE_HOME VISUAL
 mkdir -p "$HOME" "$T/fake" "$T/peer"
 : > "$T/calls.log"
 for name in open xdg-open; do
@@ -37,6 +37,12 @@ fi
 if [ "\$*" = "machine list --json" ]; then
   echo '[{"label":"laptop","target":"laptop","enabled":true}]'
 fi
+if [ "\$*" = "plugin config-dir agent.hopen" ]; then
+  echo "$T/cfg"
+fi
+if [ "\$*" = "pane get p1" ]; then
+  echo '{"result":{"pane":{"pane_id":"p1","workspace_id":"w1","cwd":"$T/src"}}}'
+fi
 STUB
 # ps: no herdr clients, unless $T/bridge holds an address: then one remote-client bridge whose
 # SSH_CONNECTION (read with `ps -E`) starts with that address. $T/local adds a local client.
@@ -49,6 +55,13 @@ esac
 [ -f "$T/local" ] && echo " 4343 09:00 ttys001 /usr/local/bin/herdr"
 exit 0
 STUB
+# shell: the login shell hopen asks for VISUAL, EDITOR and PATH; it answers from $T/editor.
+cat > "$T/fake/shell" <<STUB
+#!/bin/sh
+printf '\\n%s\\n%s\\n' "\$(cat "$T/editor")" "$T/fake:/usr/bin:/bin" > "\$HOPEN_OUT"
+STUB
+# vim: an editor that logs its arguments.
+printf '#!/bin/sh\necho "vim $*" >> "%s/calls.log"\n' "$T" > "$T/fake/vim"
 # ioreg: input idle time in nanoseconds from $T/idle.
 cat > "$T/fake/ioreg" <<STUB
 #!/bin/sh
@@ -149,6 +162,49 @@ if [ "$(uname)" = Darwin ]; then
   rm -f "$T/bridge"
 else
   echo "skipped on Linux: route checks with a remote client (ps -E stand-in is macOS only)"
+fi
+
+# Text files: an editor pane beside the pane the click came from, on this machine.
+printf '# 노트\n' > "$T/src/note.md"
+printf '\211PNG\r\n\032\n\000\000' > "$T/src/img.png" # a real image header: binary, so not for the editor
+EDITOR_OPEN="herdr plugin pane open --plugin agent.hopen --entrypoint editor"
+ctx='{"focused_pane_id":"p1"}'
+rm -f "$T/bridge" "$T/local"
+: > "$T/calls.log"
+check "text click opens an editor split at the line" 'HERDR_PLUGIN_CONTEXT_JSON=$ctx link "file://$T/src/note.md:12" && grep -qF "$EDITOR_OPEN --placement split --target-pane p1 --direction right --cwd $T/src --focus --env HOPEN_FILE=$T/src/note.md --env HOPEN_LINE=12" "$T/calls.log" && ! grep -q "^$OPENER " "$T/calls.log"'
+mkdir -p "$T/cfg"; echo '{"open_in":"tab"}' > "$T/cfg/config.json"
+: > "$T/calls.log"
+check "config tab opens a new tab in the workspace" 'HERDR_PLUGIN_CONFIG_DIR=$T/cfg HERDR_PLUGIN_CONTEXT_JSON=$ctx link "file://$T/src/note.md" && grep -qF "$EDITOR_OPEN --placement tab --workspace w1 --cwd $T/src --focus --env HOPEN_FILE=$T/src/note.md" "$T/calls.log"'
+: > "$T/calls.log"
+check "image click still opens in its app" 'HERDR_PLUGIN_CONTEXT_JSON=$ctx link "file://$T/src/img.png" && grep -qx "$OPENER $T/src/img.png" "$T/calls.log" && ! grep -q "entrypoint editor" "$T/calls.log"'
+: > "$T/calls.log"
+check "open of a text file outside herdr uses the opener" 'run open "$T/src/note.md" >/dev/null && grep -qx "$OPENER $T/src/note.md" "$T/calls.log" && ! grep -q "entrypoint editor" "$T/calls.log"'
+: > "$T/calls.log"
+rm -f "$T/cfg/config.json"
+check "open of a text file inside herdr opens an editor" 'HERDR_PANE_ID=p1 run open "$T/src/note.md:3" >/dev/null && grep -qF "$EDITOR_OPEN --placement split --target-pane p1" "$T/calls.log" && grep -qF "HOPEN_LINE=3" "$T/calls.log"'
+echo '{"open_in":"tab"}' > "$T/cfg/config.json"
+: > "$T/calls.log"
+check "open from a shell reads the config through herdr" 'HERDR_PANE_ID=p1 run open "$T/src/note.md" >/dev/null && grep -qF "$EDITOR_OPEN --placement tab --workspace w1" "$T/calls.log"'
+rm -f "$T/cfg/config.json"
+echo "vim --wait" > "$T/editor"
+: > "$T/calls.log"
+check "editor pane runs the shell's editor at the line" 'HOPEN_FILE=$T/src/note.md HOPEN_LINE=12 SHELL=$T/fake/shell "$BIN" _editor </dev/null && grep -qx "vim --wait +12 $T/src/note.md" "$T/calls.log"'
+# A login shell that hangs: its whole process group must go at the time limit, and the editor still runs.
+printf '#!/bin/sh\nsleep 3141 &\nwait\n' > "$T/fake/slowshell"; chmod +x "$T/fake/slowshell"
+: > "$T/calls.log"
+check "a hanging login shell is killed with its children, then the editor runs" 'HOPEN_FILE=$T/src/note.md EDITOR=vim SHELL=$T/fake/slowshell "$BIN" _editor </dev/null >/dev/null 2>&1; sleep 1; ! pgrep -f "sleep 3141" >/dev/null && grep -qx "vim $T/src/note.md" "$T/calls.log"'
+pkill -f "sleep 3141" 2>/dev/null
+echo "no-such-editor-hopen" > "$T/editor"
+: > "$T/calls.log"
+check "a missing editor is reported, not silent" 'HOPEN_FILE=$T/src/note.md SHELL=$T/fake/shell "$BIN" _editor </dev/null >/dev/null 2>&1; grep -q "^herdr notification show hopen --body could not run the editor" "$T/calls.log"'
+if [ "$(uname)" = Darwin ]; then
+  echo 100.64.0.2 > "$T/bridge"
+  rm -rf "$CACHE/files"
+  : > "$T/calls.log"
+  check "text click from a remote viewer edits here, copies nothing" 'HERDR_PLUGIN_CONTEXT_JSON=$ctx link "file://$T/src/note.md" && grep -qF "$EDITOR_OPEN --placement split" "$T/calls.log" && ! grep -q "^ssh \|machine list" "$T/calls.log"'
+  : > "$T/calls.log"
+  check "image click from a remote viewer still relays" 'HERDR_PLUGIN_CONTEXT_JSON=$ctx link "file://$T/src/img.png" && C=$(find "$CACHE/files" -name img.png -type f) && [ -n "$C" ] && grep -qxF "open $C" "$T/calls.log"'
+  rm -f "$T/bridge"
 fi
 
 echo "$pass passed, $fail failed"
