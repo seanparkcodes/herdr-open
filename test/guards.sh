@@ -189,6 +189,15 @@ rm -f "$T/cfg/config.json"
 echo "vim --wait" > "$T/editor"
 : > "$T/calls.log"
 check "editor pane runs the shell's editor at the line" 'HOPEN_FILE=$T/src/note.md HOPEN_LINE=12 SHELL=$T/fake/shell "$BIN" _editor </dev/null && grep -qx "vim --wait +12 $T/src/note.md" "$T/calls.log"'
+# A shell that sets PATH only as a login shell, as ~/.zprofile does: the editor must still be found.
+cat > "$T/fake/loginshell" <<STUB
+#!/bin/sh
+case "\$1" in -l*) p="$T/fake:/usr/bin:/bin" ;; *) p=/usr/bin:/bin ;; esac
+printf '\\n%s\\n%s\\n' vim "\$p" > "\$HOPEN_OUT"
+STUB
+chmod +x "$T/fake/loginshell"
+: > "$T/calls.log"
+check "the editor is found on the login shell's PATH" 'HOPEN_FILE=$T/src/note.md PATH=/usr/bin:/bin SHELL=$T/fake/loginshell HERDR_BIN_PATH=$T/fake/herdr "$BIN" _editor </dev/null >/dev/null 2>&1; grep -qx "vim $T/src/note.md" "$T/calls.log"'
 # A login shell that hangs: its whole process group must go at the time limit, and the editor still runs.
 printf '#!/bin/sh\nsleep 3141 &\nwait\n' > "$T/fake/slowshell"; chmod +x "$T/fake/slowshell"
 : > "$T/calls.log"
