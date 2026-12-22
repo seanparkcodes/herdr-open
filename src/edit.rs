@@ -21,8 +21,11 @@ pub enum Placement {
 /// Text that people look at rather than edit: these keep opening in their default app.
 const VIEW: &[&str] = &["html", "htm", "svg", "pdf"];
 
-/// A regular file whose first 8 KiB hold no NUL and read as UTF-8. A character may be cut only by
-/// the 8 KiB limit, not by the end of the file.
+/// How much of a file decides whether it is text.
+const WINDOW: usize = 8192;
+
+/// A regular file whose first 8 KiB hold no NUL and read as UTF-8. The bytes just past the window
+/// are read too, so a character the window cuts is checked whole rather than taken on trust.
 pub fn is_text(path: &Path) -> bool {
     let viewed = path
         .extension()
@@ -31,14 +34,16 @@ pub fn is_text(path: &Path) -> bool {
     if viewed || !fs::metadata(path).is_ok_and(|m| m.is_file()) {
         return false;
     }
-    let mut head = Vec::with_capacity(8192);
+    // A UTF-8 character is at most 4 bytes, so 3 more bytes complete any character the window cuts.
+    let mut head = Vec::with_capacity(WINDOW + 3);
     let Ok(f) = fs::File::open(path) else { return false };
-    if f.take(8192).read_to_end(&mut head).is_err() || head.contains(&0) {
+    if f.take(WINDOW as u64 + 3).read_to_end(&mut head).is_err() || head[..head.len().min(WINDOW)].contains(&0) {
         return false;
     }
     match std::str::from_utf8(&head) {
         Ok(_) => true,
-        Err(e) => e.error_len().is_none() && head.len() == 8192,
+        // Valid through the window: whatever follows it, even a character the read cut, does not count.
+        Err(e) => e.valid_up_to() >= WINDOW && (e.error_len().is_some() || head.len() == WINDOW + 3),
     }
 }
 
@@ -161,8 +166,9 @@ fn shell_env() -> Option<(String, String, String)> {
     util::private_dir(out.parent()?);
     let mut child = Command::new(shell);
     child
+        // A login shell, as a terminal pane starts one: PATH is often set in ~/.zprofile.
         .args([
-            "-ic",
+            "-lic",
             r#"printf '%s\n%s\n%s\n' "$VISUAL" "$EDITOR" "$PATH" > "$HOPEN_OUT""#,
         ])
         .env("HOPEN_OUT", &out)
@@ -274,6 +280,25 @@ mod tests {
     #[test]
     fn latin1_at_end_of_file_is_not_text() {
         assert!(!is_text(&file("b.txt", b"caf\xe9")));
+    }
+    #[test]
+    fn latin1_at_the_window_edge_is_not_text() {
+        // `é` is the window's last byte and ASCII follows it: a Latin-1 file, not a cut character.
+        let mut body = vec![b'a'; 8191];
+        body.extend_from_slice(b"\xe9bc\n");
+        assert!(!is_text(&file("edge.txt", &body)));
+    }
+    #[test]
+    fn latin1_ending_a_file_of_window_size_is_not_text() {
+        let mut body = vec![b'a'; 8191];
+        body.push(0xe9);
+        assert!(!is_text(&file("exact.txt", &body)));
+    }
+    #[test]
+    fn utf8_cut_by_the_window_in_a_longer_file_is_text() {
+        let mut body = vec![b'a'; 8190];
+        body.extend_from_slice("한국어 문서\n".repeat(10).as_bytes());
+        assert!(is_text(&file("cut.md", &body)));
     }
     #[test]
     fn cut_utf8_at_8k_is_text() {

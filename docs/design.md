@@ -151,8 +151,9 @@ directory, keyed by a random id passed in the pane's environment.
 ### Editing text files
 
 A target is a text file when it is a regular file, its first 8 KiB have no NUL and read as UTF-8,
-and its extension is not `html`, `htm`, `svg` or `pdf`. A character may be cut only by the 8 KiB
-limit, not by the end of the file. The check uses the real path after resolving symlinks.
+and its extension is not `html`, `htm`, `svg` or `pdf`. Three bytes past the window are read
+too, so a character the window cuts is checked whole; a Latin-1 byte at the window's edge is not
+mistaken for one. The check uses the real path after resolving symlinks.
 
 When the request names a pane, a text file never takes the route below. hopen runs on the pane's
 server, so the editor opens the original there, wherever the person sits.
@@ -176,7 +177,8 @@ server, so the editor opens the original there, wherever the person sits.
 
 `_editor` runs in the plugin pane:
 
-1. It asks `$SHELL -ic` for `$VISUAL`, `$EDITOR` and `$PATH`, written to a private file, since the
+1. It asks `$SHELL -lic` (a login shell, as a terminal pane starts, since PATH often comes from
+   `~/.zprofile`) for `$VISUAL`, `$EDITOR` and `$PATH`, written to a private file, since the
    herdr server may not have read `~/.zshrc`. The shell runs in a session of its own, so it
    cannot take the pane's terminal. It has 10 seconds; then its whole process group is killed
    and the server's own `$VISUAL`/`$EDITOR` are used.
@@ -260,7 +262,7 @@ If `T` does not have hopen installed, `invoke` fails, and `S` shows a notificati
 ```toml
 id = "agent.hopen"
 name = "hopen"
-version = "1.1.0"
+version = "1.1.1"
 min_herdr_version = "0.9.5"
 description = "Open file paths and URLs from agent output, also from remote machines"
 platforms = ["macos", "linux"]
