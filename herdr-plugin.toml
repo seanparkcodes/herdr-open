@@ -37,3 +37,9 @@ id = "picker"
 title = "hopen"
 placement = "overlay"
 command = ["bin/hopen", "_picker"]
+
+[[panes]]
+id = "editor"
+title = "edit"
+placement = "split"
+command = ["bin/hopen", "_editor"]

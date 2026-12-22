@@ -1,12 +1,15 @@
 //! Text files open in an editor inside herdr, next to the pane they were clicked in.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::{herdr, util};
+use crate::{herdr, relay, util};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
@@ -63,6 +66,151 @@ pub fn configured() -> Placement {
         herdr::notify("hopen", &e);
         Placement::Split
     })
+}
+
+/// The pane a click came from: the editor opens beside it, in its workspace and directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub pane: String,
+    pub workspace: String,
+    pub cwd: PathBuf,
+}
+
+pub fn origin(pane: &str) -> Option<Origin> {
+    let v = herdr::json(&["pane", "get", pane])?;
+    let p = &v["result"]["pane"];
+    Some(Origin {
+        pane: pane.to_string(),
+        workspace: p["workspace_id"].as_str()?.to_string(),
+        cwd: p["cwd"].as_str().map_or_else(util::home, PathBuf::from),
+    })
+}
+
+/// Opens the plugin pane `editor` on `path`, beside `at` or in a new tab of its workspace.
+pub fn open(path: &Path, line: Option<u32>, how: Placement, at: &Origin) -> Result<(), String> {
+    let mut cmd = Command::new(herdr::bin());
+    cmd.args([
+        "plugin",
+        "pane",
+        "open",
+        "--plugin",
+        herdr::PLUGIN_ID,
+        "--entrypoint",
+        "editor",
+    ]);
+    match how {
+        Placement::Split => cmd.args([
+            "--placement",
+            "split",
+            "--target-pane",
+            &at.pane,
+            "--direction",
+            "right",
+        ]),
+        Placement::Tab => cmd.args(["--placement", "tab", "--workspace", &at.workspace]),
+    };
+    let mut file = OsString::from("HOPEN_FILE=");
+    file.push(path);
+    cmd.arg("--cwd").arg(&at.cwd).args(["--focus", "--env"]).arg(file);
+    if let Some(n) = line {
+        cmd.args(["--env", &format!("HOPEN_LINE={n}")]);
+    }
+    match util::run(&mut cmd, None) {
+        (true, _) => Ok(()),
+        (false, _) => Err(format!("could not open an editor pane for {}", path.display())),
+    }
+}
+
+/// Editors that take `+N` to start at line N.
+const LINE_FLAG: &[&str] = &["vi", "vim", "nvim", "nano", "emacs", "micro", "kak"];
+
+/// What follows the editor command: `+N` when the editor understands it, then the path.
+fn editor_args(editor: &str, line: Option<u32>, path: &Path) -> Vec<OsString> {
+    let name = editor
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    let mut args = Vec::new();
+    if let Some(n) = line.filter(|_| LINE_FLAG.contains(&name)) {
+        args.push(OsString::from(format!("+{n}")));
+    }
+    args.push(path.as_os_str().to_owned());
+    args
+}
+
+/// The login shell's `$VISUAL`, `$EDITOR` and `$PATH`: they usually live in `~/.zshrc`, which the
+/// herdr server did not read. The shell writes them to a file, so its own startup output is ignored.
+fn shell_env() -> Option<(String, String, String)> {
+    let shell = util::var("SHELL")?;
+    let out = relay::cache_root().join(format!("editor-{}.txt", util::random_hex(8)));
+    util::private_dir(out.parent()?);
+    let mut child = Command::new(shell)
+        .args([
+            "-ic",
+            r#"printf '%s\n%s\n%s\n' "$VISUAL" "$EDITOR" "$PATH" > "$HOPEN_OUT""#,
+        ])
+        .env("HOPEN_OUT", &out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let text = fs::read_to_string(&out).ok();
+    let _ = fs::remove_file(&out);
+    let mut lines = text?.lines().map(String::from).collect::<Vec<_>>().into_iter();
+    Some((lines.next()?, lines.next()?, lines.next()?))
+}
+
+/// `_editor`: the plugin pane. Runs the person's editor on `HOPEN_FILE`; the pane closes when it exits.
+pub fn editor_main() {
+    let Some(file) = std::env::var_os("HOPEN_FILE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    else {
+        return hold("HOPEN_FILE is not an absolute path");
+    };
+    let line = util::var("HOPEN_LINE").and_then(|n| n.parse().ok());
+    let (visual, editor, path) = shell_env().unwrap_or_default();
+    let chosen = [
+        visual,
+        editor,
+        util::var("VISUAL").unwrap_or_default(),
+        util::var("EDITOR").unwrap_or_default(),
+    ]
+    .into_iter()
+    .find(|e| !e.trim().is_empty())
+    .unwrap_or_else(|| "vim".to_string());
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", r#"exec $HOPEN_EDITOR "$@""#, "sh"])
+        .args(editor_args(&chosen, line, &file))
+        .env("HOPEN_EDITOR", &chosen);
+    if !path.is_empty() {
+        cmd.env("PATH", path);
+    }
+    match cmd.status() {
+        // sh reports a missing or unrunnable editor as 127 or 126; the pane would vanish unread.
+        Ok(s) if matches!(s.code(), Some(126 | 127)) => hold(&format!("could not run the editor {chosen:?}")),
+        Ok(_) => {}
+        Err(e) => hold(&format!("/bin/sh: {e}")),
+    }
+}
+
+/// Shows a problem in the pane and waits for Enter, so it is read before the pane closes.
+fn hold(msg: &str) {
+    herdr::notify("hopen", msg);
+    eprintln!("hopen: {msg}\npress Enter to close");
+    let _ = std::io::stdin().read(&mut [0u8; 1]);
 }
 
 #[cfg(test)]
@@ -125,5 +273,20 @@ mod tests {
         assert_eq!(parse_config("{}"), Ok(Placement::Split));
         assert!(parse_config(r#"{"open_in":"window"}"#).unwrap_err().contains("window"));
         assert!(parse_config("not json").is_err());
+    }
+    #[test]
+    fn editor_args_line_for_vim() {
+        let p = Path::new("/w/a.md");
+        assert_eq!(editor_args("nvim", Some(12), p), ["+12", "/w/a.md"]);
+        assert_eq!(editor_args("vim", None, p), ["/w/a.md"]);
+    }
+    #[test]
+    fn editor_args_no_line_for_code() {
+        assert_eq!(editor_args("code -w", Some(12), Path::new("/w/a.md")), ["/w/a.md"]);
+    }
+    #[test]
+    fn editor_args_path_with_dir_prefix() {
+        let args = editor_args("/opt/homebrew/bin/vim -p", Some(3), Path::new("/w/a.md"));
+        assert_eq!(args, ["+3", "/w/a.md"]);
     }
 }

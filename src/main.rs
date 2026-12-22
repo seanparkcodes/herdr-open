@@ -19,7 +19,7 @@ usage:
   hopen open <path|url>   open a path, file:// URL or http(s) URL on the machine you sit at
   hopen help              show this help
 
-herdr plugin entry points (run by herdr, not by hand): _link, _pick, _picker, _inbox";
+herdr plugin entry points (run by herdr, not by hand): _link, _pick, _picker, _editor, _inbox";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -38,6 +38,7 @@ fn main() {
         Some("_pick") => picker::pick(),
         Some("_picker") => picker::picker(),
         Some("_link") => cmd_link(),
+        Some("_editor") => edit::editor_main(),
         Some(other) => util::die(format!("unknown command {other:?}; try `hopen help`")),
     }
 }
