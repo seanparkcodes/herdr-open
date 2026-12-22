@@ -28,7 +28,7 @@ Claude Code prints file links only when `FORCE_HYPERLINK=1` is set. Set it in th
 export FORCE_HYPERLINK=1
 ```
 
-A trailing `:line` or `:line:col` is dropped when the path with it does not exist.
+A trailing `:line` or `:line:col` is dropped when the path with it does not exist. A text file then opens at that line.
 
 ### Pick from the screen
 
@@ -44,6 +44,8 @@ description = "hopen: pick a path or URL"
 
 The key shows every path and URL on screen with a short hint. Type the hint or click the target. Esc or `q` cancels. Targets that do not exist are marked.
 
+For a text file, a lowercase hint (`a`) opens the editor in a split pane and an uppercase hint (`Shift+A`) opens it in a new tab. A click uses the default from the config file (see "Text files").
+
 ### From a shell
 
 ```sh
@@ -51,18 +53,37 @@ hopen open /home/u/report.pdf
 hopen open https://example.com
 ```
 
-`hopen open` takes the same route as a click, so it also relays when you watch the pane from another machine.
+`hopen open` takes the same route as a click. Inside a herdr pane, it opens a text file in an editor beside that pane. It also relays other files when you watch the pane from another machine.
 
 ## What opens
 
-- A file opens in its default app, a directory in the file manager, a URL in the browser.
+- A text file opens in an editor inside herdr (see "Text files").
+- Any other file opens in its default app, a directory in the file manager, a URL in the browser.
 - An executable, a script (`#!` first line) or an `.app` bundle is shown in the file manager, never run.
 - So is a file whose default app would run code: `.command`, `.terminal`, `.tool`, `.jar`, `.fileloc`, `.inetloc`, `.workflow`, `.pkg`, `.mpkg`, `.prefPane`, `.saver`, `.mobileconfig`, `.desktop` and `.AppImage`, also through a symlink.
 - A missing path, or any other problem, shows a herdr notification.
 
+## Text files
+
+A file opens in an editor when its first 8 KB hold UTF-8 text. `.html`, `.htm`, `.svg` and `.pdf` files open in their default app instead.
+
+- The editor opens to the right of the pane you clicked in, or in a new tab, and gets the focus. It closes when you quit the editor.
+- The editor is `$VISUAL`, then `$EDITOR`, then `vim`, as your login shell sets them. hopen asks the shell, so values set in `~/.zshrc` count.
+- `vi`, `vim`, `nvim`, `nano`, `emacs`, `micro` and `kak` start at the clicked line.
+- The file opens on the machine that runs the pane, so you edit the original even when you watch the pane from another machine.
+- Scripts open in the editor too. The editor does not run them.
+
+To open in a new tab by default, put this in `config.json` in hopen's config directory (`herdr plugin config-dir agent.hopen`):
+
+```json
+{"open_in": "tab"}
+```
+
+The value is `"split"` (the default) or `"tab"`. It applies to Ctrl+click, a click in the picker and `hopen open`.
+
 ## Remote machines
 
-When the pane runs on `server` and you watch it from `laptop`, hopen on `server` finds which machine clicked and sends the file there. This needs:
+When the pane runs on `server` and you watch it from `laptop`, hopen on `server` finds which machine clicked and sends the file there. Text files are the exception: they open in an editor on `server` (see "Text files"). This needs:
 
 - hopen installed on both machines.
 - Both machines saved in each other's herdr (`herdr machine add`), so `server` can reach `laptop` over SSH and `laptop` can reach `server`.
