@@ -41,25 +41,28 @@ fn percent_decode(s: &str) -> Result<String, String> {
     String::from_utf8(out).map_err(|_| format!("path is not valid UTF-8: {s}"))
 }
 
-/// `path` itself if it exists, else `path` without a trailing `:N` or `:N:M`, else `path` unchanged.
-pub fn strip_location(path: &Path, exists: &dyn Fn(&Path) -> bool) -> PathBuf {
-    if exists(path) {
-        return path.to_path_buf();
-    }
-    let Some(s) = path.to_str() else {
-        return path.to_path_buf();
+/// `path` itself if it exists, else `path` without a trailing `:N` or `:N:M` and its line `N`,
+/// else `path` unchanged.
+pub fn split_location(path: &Path, exists: &dyn Fn(&Path) -> bool) -> (PathBuf, Option<u32>) {
+    let unchanged = (path.to_path_buf(), None);
+    let Some(s) = path.to_str().filter(|_| !exists(path)) else {
+        return unchanged;
     };
+    let mut parts = Vec::new();
     let mut end = s.len();
     for _ in 0..2 {
         match s[..end].rsplit_once(':') {
-            Some((head, num)) if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) => end = head.len(),
+            Some((head, num)) if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) => {
+                parts.push(num);
+                end = head.len();
+            }
             _ => break,
         }
     }
-    if end == s.len() {
-        path.to_path_buf()
-    } else {
-        PathBuf::from(&s[..end])
+    // `path:N:M` gives `[M, N]`, `path:N` gives `[N]`: the line is the last number found.
+    match parts.last() {
+        Some(line) => (PathBuf::from(&s[..end]), line.parse().ok()),
+        None => unchanged,
     }
 }
 
@@ -110,17 +113,24 @@ mod tests {
         assert!(file_url_path("file:///tmp/%FF").is_err());
     }
     #[test]
-    fn strips_line_col_only_when_missing() {
+    fn split_location_returns_line() {
         let exists = |p: &Path| p == Path::new("/tmp/a.rs");
         assert_eq!(
-            strip_location(Path::new("/tmp/a.rs:12:3"), &exists),
-            PathBuf::from("/tmp/a.rs")
+            split_location(Path::new("/tmp/a.rs:12:3"), &exists),
+            (PathBuf::from("/tmp/a.rs"), Some(12))
         );
         assert_eq!(
-            strip_location(Path::new("/tmp/a.rs:12"), &exists),
-            PathBuf::from("/tmp/a.rs")
+            split_location(Path::new("/tmp/a.rs:12"), &exists),
+            (PathBuf::from("/tmp/a.rs"), Some(12))
+        );
+        assert_eq!(
+            split_location(Path::new("/tmp/a.rs"), &exists),
+            (PathBuf::from("/tmp/a.rs"), None)
         );
         let real = |p: &Path| p == Path::new("/tmp/b:1");
-        assert_eq!(strip_location(Path::new("/tmp/b:1"), &real), PathBuf::from("/tmp/b:1"));
+        assert_eq!(
+            split_location(Path::new("/tmp/b:1"), &real),
+            (PathBuf::from("/tmp/b:1"), None)
+        );
     }
 }

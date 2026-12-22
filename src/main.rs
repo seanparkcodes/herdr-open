@@ -12,6 +12,7 @@ mod route;
 mod util;
 
 use detect::Target;
+use dispatch::Request;
 
 const HELP: &str = "hopen: open file paths and URLs from agent output, also from remote machines
 
@@ -44,14 +45,17 @@ fn main() {
 }
 
 /// `http(s)` URLs become `Url`; a `file://` URL is read like a Ctrl+click; anything else is a path
-/// (`~` expanded, relative to the current directory).
-fn parse_target(arg: &str) -> Result<Target, String> {
+/// (`~` expanded, relative to the current directory). A path's `:N` is returned as its line.
+fn parse_target(arg: &str) -> Result<(Target, Option<u32>), String> {
     if arg.starts_with("http://") || arg.starts_with("https://") {
-        return Ok(Target::Url(arg.to_string()));
+        return Ok((Target::Url(arg.to_string()), None));
     }
+    let located = |p: &std::path::Path| {
+        let (path, line) = link::split_location(p, &|p| p.exists());
+        (Target::Path(path), line)
+    };
     if arg.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
-        let path = link::file_url_path(arg)?;
-        return Ok(Target::Path(link::strip_location(&path, &|p| p.exists())));
+        return Ok(located(&link::file_url_path(arg)?));
     }
     let path = match arg.strip_prefix("~/") {
         Some(rest) => util::home().join(rest),
@@ -59,26 +63,42 @@ fn parse_target(arg: &str) -> Result<Target, String> {
         None => std::path::PathBuf::from(arg),
     };
     std::path::absolute(&path)
-        .map(Target::Path)
+        .map(|p| located(&p))
         .map_err(|e| format!("{arg}: {e}"))
 }
 
 /// Exits 1 when the target could not be opened (the reason is already a notification), so scripts see it.
+/// Inside a herdr pane a text file opens in an editor beside that pane, as a click would.
 fn cmd_open(arg: &str) {
-    let target = parse_target(arg).unwrap_or_else(|e| util::die(e));
-    if !dispatch::open_target(target) {
+    let (target, line) = parse_target(arg).unwrap_or_else(|e| util::die(e));
+    let req = Request {
+        line,
+        how: None,
+        origin: util::var("HERDR_PANE_ID"),
+    };
+    if !dispatch::open_target(target, req) {
         std::process::exit(1);
     }
 }
 
-/// `_link`: the `file://` URL herdr passes for a Ctrl+click. Problems are notifications; exits 0.
+/// `_link`: the `file://` URL herdr passes for a Ctrl+click, in the pane the click focused.
+/// Problems are notifications; exits 0.
 fn cmd_link() {
     let path = util::var("HERDR_PLUGIN_CLICKED_URL")
         .ok_or_else(|| "HERDR_PLUGIN_CLICKED_URL is not set".to_string())
         .and_then(|url| link::file_url_path(&url));
     match path {
         Ok(p) => {
-            dispatch::open_target(Target::Path(link::strip_location(&p, &|p| p.exists())));
+            let (path, line) = link::split_location(&p, &|p| p.exists());
+            let origin = util::var("HERDR_PLUGIN_CONTEXT_JSON")
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|c| c["focused_pane_id"].as_str().map(String::from));
+            let req = Request {
+                line,
+                how: None,
+                origin,
+            };
+            dispatch::open_target(Target::Path(path), req);
         }
         Err(e) => herdr::notify("hopen", &e),
     }
@@ -90,7 +110,7 @@ fn cmd_send(label: &str, target: &str, arg: &str) {
         target: target.to_string(),
         addrs: Vec::new(),
     };
-    let what = parse_target(arg).unwrap_or_else(|e| util::die(e));
+    let (what, _) = parse_target(arg).unwrap_or_else(|e| util::die(e));
     if let Err(e) = relay::send(&what, &to) {
         util::die(e);
     }

@@ -3,6 +3,7 @@
 use unicode_width::UnicodeWidthChar;
 
 use crate::detect::Candidate;
+use crate::edit::Placement;
 
 const KEYS: &str = "asdfghjkl";
 const HINT: &str = "\x1b[1;30;43m";
@@ -21,6 +22,22 @@ pub fn hints(n: usize) -> Vec<String> {
         .iter()
         .flat_map(|a| keys.iter().map(move |b| format!("{a}{b}")));
     singles.chain(pairs).take(n).collect()
+}
+
+/// Adds a typed key to `typed`. When that completes a hint, returns its index and where to open:
+/// a lowercase last key opens a split, an uppercase one a tab. A key that continues no hint starts over.
+pub fn type_key(hints: &[String], typed: &mut String, key: char) -> Option<(usize, Placement)> {
+    let lower = key.to_ascii_lowercase();
+    typed.push(lower);
+    if !hints.iter().any(|h| h.starts_with(typed.as_str())) {
+        *typed = lower.to_string();
+    }
+    let how = if key.is_ascii_uppercase() {
+        Placement::Tab
+    } else {
+        Placement::Split
+    };
+    hints.iter().position(|h| h == typed).map(|i| (i, how))
 }
 
 /// A run of cells on the overlay that chooses candidate `index`.
@@ -178,6 +195,7 @@ mod tests {
             target: Target::Path(path.into()),
             spans: vec![Span { row, col, width }],
             exists: true,
+            line: None,
         }
     }
 
@@ -275,5 +293,21 @@ mod tests {
             }
         }
         out
+    }
+    #[test]
+    fn upper_hint_is_tab() {
+        let h = hints(3);
+        let mut typed = String::new();
+        assert_eq!(type_key(&h, &mut typed, 's'), Some((1, Placement::Split)));
+        typed.clear();
+        assert_eq!(type_key(&h, &mut typed, 'S'), Some((1, Placement::Tab)));
+        let h = hints(20);
+        typed.clear();
+        let first = h[19].chars().next().unwrap();
+        let last = h[19].chars().nth(1).unwrap().to_ascii_uppercase();
+        assert_eq!(type_key(&h, &mut typed, first), None);
+        assert_eq!(type_key(&h, &mut typed, last), Some((19, Placement::Tab)));
+        typed.clear();
+        assert_eq!(type_key(&h, &mut typed, 'Z'), None);
     }
 }

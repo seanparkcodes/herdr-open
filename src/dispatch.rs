@@ -2,12 +2,31 @@
 //! machine that clicked, here or relayed. Problems become herdr notifications.
 
 use crate::detect::Target;
+use crate::edit::{self, Placement};
 use crate::route::{self, Client, Route};
 use crate::{herdr, open, relay};
 
-/// Opens `target` where the click came from. Returns whether it opened or was handed off; a
-/// failure has already been shown as a notification.
-pub fn open_target(target: Target) -> bool {
+/// How a target was asked for: the line it named, the placement the picker chose, and the pane
+/// the click came from (None outside herdr).
+#[derive(Debug, Default)]
+pub struct Request {
+    pub line: Option<u32>,
+    pub how: Option<Placement>,
+    pub origin: Option<String>,
+}
+
+/// Opens `target` where the click came from. A text file opens in an editor beside the pane it was
+/// clicked in, on this machine. Returns whether it opened or was handed off; a failure has already
+/// been shown as a notification.
+pub fn open_target(target: Target, req: Request) -> bool {
+    if let (Target::Path(p), Some(pane)) = (&target, &req.origin)
+        && let Ok(real) = std::fs::canonicalize(p)
+        && edit::is_text(&real)
+        && let Some(at) = edit::origin(pane)
+    {
+        let how = req.how.unwrap_or_else(edit::configured);
+        return report(edit::open(&real, req.line, how, &at));
+    }
     let result = match where_to_open() {
         Route::Here => open::perform(&open::classify(&target)),
         Route::Relay(m) => {
@@ -23,6 +42,10 @@ pub fn open_target(target: Target) -> bool {
             "clicked from {addr}, which is not a saved machine here; add it with herdr machine add"
         )),
     };
+    report(result)
+}
+
+fn report(result: Result<(), String>) -> bool {
     if let Err(e) = &result {
         herdr::notify("hopen", e);
     }
