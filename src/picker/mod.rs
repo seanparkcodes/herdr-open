@@ -1,5 +1,6 @@
 //! The hotkey picker: `_pick` captures the focused pane, `_picker` is the overlay that chooses.
 
+mod screen;
 mod view;
 
 use std::ffi::OsString;
@@ -15,54 +16,72 @@ use crate::dispatch::Request;
 use crate::edit::Placement;
 use crate::{dispatch, herdr, relay, util};
 
-/// `_pick`: captures the focused pane's screen, finds its paths and URLs, and opens the overlay.
-/// Capture happens here: the overlay cannot read the pane it covers.
+/// `_pick`: captures every visible pane of the focused tab, finds their paths and URLs, and opens
+/// the picker over the whole tab. Capture happens here: the picker cannot read the panes it covers.
 pub fn pick() {
     let context: Option<Value> = util::var("HERDR_PLUGIN_CONTEXT_JSON").and_then(|s| serde_json::from_str(&s).ok());
-    let Some(pane) = context.as_ref().and_then(|c| c["focused_pane_id"].as_str()) else {
+    let Some(focused) = context.as_ref().and_then(|c| c["focused_pane_id"].as_str()) else {
         return herdr::notify("hopen", "no focused pane to pick from");
     };
-    let info = herdr::json(&["pane", "get", pane]);
-    let info = info.as_ref().map(|v| &v["result"]["pane"]);
-    let (ok, out) = util::run(
-        Command::new(herdr::bin()).args(["pane", "read", pane, "--source", "visible", "--format", "text"]),
-        None,
-    );
-    if !ok {
-        return herdr::notify("hopen", "could not read the pane");
-    }
-    let mut rows: Vec<String> = String::from_utf8_lossy(&out).lines().map(String::from).collect();
-    if let Some(n) = info.and_then(|p| p["scroll"]["viewport_rows"].as_u64()) {
-        let n = n as usize;
-        rows.drain(..rows.len().saturating_sub(n));
-        rows.resize(n, String::new());
-    }
-    let home = util::home();
-    let cwd = info
-        .and_then(|p| p["cwd"].as_str())
-        .map_or_else(|| home.clone(), PathBuf::from);
-    let env = Env {
-        cwd: &cwd,
-        home: &home,
-        exists: &|p: &Path| p.exists(),
+    let Some((area, panes)) = herdr::json(&["pane", "layout", "--pane", focused])
+        .as_ref()
+        .and_then(screen::layout)
+    else {
+        return herdr::notify("hopen", "could not read the tab's layout");
     };
-    let cands = detect::find(&rows, &env);
+    let home = util::home();
+    let mut shown = Vec::new();
+    let mut cands = Vec::new();
+    for (pane, at) in &panes {
+        let info = herdr::json(&["pane", "get", pane]);
+        let info = info.as_ref().map(|v| &v["result"]["pane"]);
+        let Some(rows) = read_rows(pane, at.height) else {
+            continue;
+        };
+        let cwd = info
+            .and_then(|p| p["cwd"].as_str())
+            .map_or_else(|| home.clone(), PathBuf::from);
+        let env = Env {
+            cwd: &cwd,
+            home: &home,
+            exists: &|p: &Path| p.exists(),
+        };
+        for mut c in detect::find(&rows, &env) {
+            screen::place(&mut c, pane, *at, area);
+            cands.push(c);
+        }
+        shown.push((*at, rows));
+    }
+    if shown.is_empty() {
+        return herdr::notify("hopen", "could not read the panes");
+    }
     if cands.is_empty() {
         return herdr::notify("hopen", "no paths or URLs on screen");
     }
+    cands.sort_by_key(|c| (c.spans[0].row, c.spans[0].col));
+    let rows = screen::compose(area, &shown);
 
     let dir = state_dir();
     if !dir.exists() {
         util::private_dir(&dir);
     }
     let file = dir.join(format!("pick-{}.json", util::random_hex(8)));
-    util::write_private(&file, encode(&rows, &cwd, pane, &cands).to_string().as_bytes());
+    util::write_private(&file, encode(&rows, &cands).to_string().as_bytes());
     let mut env_arg = OsString::from("HOPEN_PICK=");
     env_arg.push(&file);
+    // Zoomed, so it covers the whole tab; an overlay would cover only the focused pane.
     let (opened, _) = util::run(
         Command::new(herdr::bin())
             .args(["plugin", "pane", "open", "--plugin", herdr::PLUGIN_ID])
-            .args(["--entrypoint", "picker", "--placement", "overlay", "--focus", "--env"])
+            .args([
+                "--entrypoint",
+                "picker",
+                "--placement",
+                "zoomed",
+                "--target-pane",
+                focused,
+            ])
+            .args(["--focus", "--env"])
             .arg(env_arg),
         None,
     );
@@ -70,6 +89,21 @@ pub fn pick() {
         let _ = fs::remove_file(&file);
         herdr::notify("hopen", "could not open the picker");
     }
+}
+
+/// The last `height` visible rows of a pane, padded to `height`.
+fn read_rows(pane: &str, height: usize) -> Option<Vec<String>> {
+    let (ok, out) = util::run(
+        Command::new(herdr::bin()).args(["pane", "read", pane, "--source", "visible", "--format", "text"]),
+        None,
+    );
+    if !ok {
+        return None;
+    }
+    let mut rows: Vec<String> = String::from_utf8_lossy(&out).lines().map(String::from).collect();
+    rows.drain(..rows.len().saturating_sub(height));
+    rows.resize(height, String::new());
+    Some(rows)
 }
 
 /// `_picker`: the overlay. Reads the capture `_pick` left, lets the person choose, then opens it.
@@ -87,13 +121,13 @@ fn run_picker() -> Result<(), String> {
     let text = fs::read_to_string(&file);
     let _ = fs::remove_file(&file);
     let state = text.ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    let (rows, pane, mut cands) = state.as_ref().and_then(decode).ok_or("unreadable pick file")?;
+    let (rows, mut cands) = state.as_ref().and_then(decode).ok_or("unreadable pick file")?;
     if let Some((i, how)) = choose(&rows, &cands)? {
         let c = cands.swap_remove(i);
         let req = Request {
             line: c.line,
             how,
-            origin: Some(pane),
+            origin: c.pane,
         };
         dispatch::open_target(c.target, req);
     }
@@ -119,13 +153,13 @@ fn checked_file(dir: &Path, given: &Path) -> Option<PathBuf> {
     (parent == fs::canonicalize(dir).ok()?).then(|| parent.join(name))
 }
 
-/// The pick file: the captured rows, the pane they came from and the candidates on them.
-fn encode(rows: &[String], cwd: &Path, pane: &str, cands: &[Candidate]) -> Value {
+/// The pick file: the captured tab and the candidates on it, each with the pane it was found in.
+fn encode(rows: &[String], cands: &[Candidate]) -> Value {
     let cands: Vec<Value> = cands
         .iter()
         .map(|c| {
             let spans: Vec<Value> = c.spans.iter().map(|s| json!([s.row, s.col, s.width])).collect();
-            let mut v = json!({ "spans": spans, "exists": c.exists, "line": c.line });
+            let mut v = json!({ "spans": spans, "exists": c.exists, "line": c.line, "pane": c.pane });
             match &c.target {
                 Target::Path(p) => v["path"] = json!(p.to_string_lossy()),
                 Target::Url(u) => v["url"] = json!(u),
@@ -133,10 +167,10 @@ fn encode(rows: &[String], cwd: &Path, pane: &str, cands: &[Candidate]) -> Value
             v
         })
         .collect();
-    json!({ "rows": rows, "cwd": cwd.to_string_lossy(), "pane": pane, "candidates": cands })
+    json!({ "rows": rows, "candidates": cands })
 }
 
-fn decode(v: &Value) -> Option<(Vec<String>, String, Vec<Candidate>)> {
+fn decode(v: &Value) -> Option<(Vec<String>, Vec<Candidate>)> {
     let rows = v["rows"]
         .as_array()?
         .iter()
@@ -168,10 +202,11 @@ fn decode(v: &Value) -> Option<(Vec<String>, String, Vec<Candidate>)> {
                 spans,
                 exists: c["exists"].as_bool()?,
                 line: c["line"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                pane: c["pane"].as_str().map(String::from),
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    Some((rows, v["pane"].as_str()?.to_string(), cands))
+    Some((rows, cands))
 }
 
 /// Raw mode on the alternate screen with mouse reporting; dropping it restores the terminal.
@@ -287,6 +322,7 @@ mod tests {
                 ],
                 exists: false,
                 line: Some(7),
+                pane: Some("w1:p1".into()),
             },
             Candidate {
                 target: Target::Url("https://example.com/x".into()),
@@ -297,11 +333,12 @@ mod tests {
                 }],
                 exists: true,
                 line: None,
+                pane: Some("w1:p2".into()),
             },
         ];
-        let text = encode(&rows, Path::new("/home/u"), "w1:p2", &cands).to_string();
+        let text = encode(&rows, &cands).to_string();
         let back = decode(&serde_json::from_str(&text).unwrap()).unwrap();
-        assert_eq!(back, (rows, "w1:p2".to_string(), cands));
+        assert_eq!(back, (rows, cands));
     }
 
     #[test]
