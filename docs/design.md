@@ -116,8 +116,9 @@ action = "open-link"
 
 `open-link` reads `HERDR_PLUGIN_CLICKED_URL`, percent-decodes the path, and drops a host part
 equal to `localhost` or empty. A `file://` URL with another host is refused, since hopen cannot
-tell which machine it names. It removes a trailing `:line` or `:line:col` when the path with it
-does not exist. `http(s)` links are left to herdr.
+tell which machine it names. When the path with a trailing `:line` or `:line:col` does not
+exist, it splits that suffix off and keeps the line for an editor. `http(s)` links are left to
+herdr.
 
 ### Hotkey (fallback)
 
@@ -128,7 +129,8 @@ The action `pick` runs on the focused pane's server:
    happens here, before the overlay opens. Capturing from inside the overlay deadlocks.
 2. It finds candidates: absolute paths, `~/` paths, `./` and `../` paths, and bare relative
    paths with a `/` that exist relative to the pane's cwd, plus `http(s)` URLs. It strips
-   surrounding quotes, brackets, backticks and trailing punctuation. It drops `:line:col`.
+   surrounding quotes, brackets, backticks and trailing punctuation. It splits off `:line:col`
+   and keeps the line.
    When a word as it stands names nothing that exists, it is also read without `**` around it, a
    Korean label before it (`경로:/a.png`) or Korean text after it (`/a.png를`). An ASCII label
    stays: `server:/a.png` is a file on another machine.
@@ -165,7 +167,9 @@ server, so the editor opens the original there, wherever the person sits.
 - The pane comes from the action context's `focused_pane_id` for a Ctrl+click, from
   `HERDR_PANE_ID` for `hopen open`, and from the captured pane for the picker.
 - The placement comes from the picker's hint case. Otherwise it comes from `config.json` in
-  `HERDR_PLUGIN_CONFIG_DIR`: `{"open_in": "split" | "tab"}`. A missing file means split. A bad
+  the plugin's config directory: `{"open_in": "split" | "tab"}`. herdr names that directory in
+  `HERDR_PLUGIN_CONFIG_DIR` to plugin actions only, so `hopen open` in a shell asks
+  `herdr plugin config-dir agent.hopen`. A missing file means split. A bad
   value shows a notification and means split.
 - If `pane get` fails, the target takes the route below. If the editor pane cannot open, a
   notification says so; the default app is not tried instead.
@@ -173,10 +177,12 @@ server, so the editor opens the original there, wherever the person sits.
 `_editor` runs in the plugin pane:
 
 1. It asks `$SHELL -ic` for `$VISUAL`, `$EDITOR` and `$PATH`, written to a private file, since the
-   herdr server may not have read `~/.zshrc`. The shell has 10 seconds.
+   herdr server may not have read `~/.zshrc`. The shell runs in a session of its own, so it
+   cannot take the pane's terminal. It has 10 seconds; then its whole process group is killed
+   and the server's own `$VISUAL`/`$EDITOR` are used.
 2. It runs `sh -c 'exec $HOPEN_EDITOR "$@"' sh [+N] <path>` with the first non-empty editor
-   (`vim` if none) and the shell's `PATH`. Only the person's own editor string is shell text; the
-   path and line are arguments.
+   (`vim` if none) and the shell's `PATH`. Only the person's own editor string is shell text, and
+   it is split on spaces without quote handling; the path and line are arguments.
 3. `+N` goes only to `vi`, `vim`, `nvim`, `nano`, `emacs`, `micro` and `kak`.
 4. If the editor cannot be run (exit 126 or 127), the pane shows why and waits for Enter.
 

@@ -189,6 +189,11 @@ rm -f "$T/cfg/config.json"
 echo "vim --wait" > "$T/editor"
 : > "$T/calls.log"
 check "editor pane runs the shell's editor at the line" 'HOPEN_FILE=$T/src/note.md HOPEN_LINE=12 SHELL=$T/fake/shell "$BIN" _editor </dev/null && grep -qx "vim --wait +12 $T/src/note.md" "$T/calls.log"'
+# A login shell that hangs: its whole process group must go at the time limit, and the editor still runs.
+printf '#!/bin/sh\nsleep 3141 &\nwait\n' > "$T/fake/slowshell"; chmod +x "$T/fake/slowshell"
+: > "$T/calls.log"
+check "a hanging login shell is killed with its children, then the editor runs" 'HOPEN_FILE=$T/src/note.md EDITOR=vim SHELL=$T/fake/slowshell "$BIN" _editor </dev/null >/dev/null 2>&1; sleep 1; ! pgrep -f "sleep 3141" >/dev/null && grep -qx "vim $T/src/note.md" "$T/calls.log"'
+pkill -f "sleep 3141" 2>/dev/null
 echo "no-such-editor-hopen" > "$T/editor"
 : > "$T/calls.log"
 check "a missing editor is reported, not silent" 'HOPEN_FILE=$T/src/note.md SHELL=$T/fake/shell "$BIN" _editor </dev/null >/dev/null 2>&1; grep -q "^herdr notification show hopen --body could not run the editor" "$T/calls.log"'

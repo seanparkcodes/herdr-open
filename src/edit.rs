@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -152,11 +153,14 @@ fn editor_args(editor: &str, line: Option<u32>, path: &Path) -> Vec<OsString> {
 
 /// The login shell's `$VISUAL`, `$EDITOR` and `$PATH`: they usually live in `~/.zshrc`, which the
 /// herdr server did not read. The shell writes them to a file, so its own startup output is ignored.
+/// It runs in a session of its own: an interactive shell would otherwise take the pane's terminal,
+/// and a shell killed at the time limit would keep it, stopping the editor that runs next.
 fn shell_env() -> Option<(String, String, String)> {
     let shell = util::var("SHELL")?;
     let out = relay::cache_root().join(format!("editor-{}.txt", util::random_hex(8)));
     util::private_dir(out.parent()?);
-    let mut child = Command::new(shell)
+    let mut child = Command::new(shell);
+    child
         .args([
             "-ic",
             r#"printf '%s\n%s\n%s\n' "$VISUAL" "$EDITOR" "$PATH" > "$HOPEN_OUT""#,
@@ -164,13 +168,25 @@ fn shell_env() -> Option<(String, String, String)> {
         .env("HOPEN_OUT", &out)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // SAFETY: setsid only changes this child's session; it is async-signal-safe.
+    unsafe {
+        child.pre_exec(|| {
+            (libc::setsid() != -1)
+                .then_some(())
+                .ok_or_else(std::io::Error::last_os_error)
+        })
+    };
+    let mut child = child.spawn().ok()?;
     let deadline = Instant::now() + Duration::from_secs(10);
     while child.try_wait().ok()?.is_none() {
         if Instant::now() > deadline {
-            let _ = child.kill();
+            // The session leader's group holds whatever the rc file started.
+            if let Ok(pid) = i32::try_from(child.id()) {
+                // SAFETY: signals only the process group setsid made for this child.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+            }
+            let _ = child.wait();
             break;
         }
         std::thread::sleep(Duration::from_millis(20));

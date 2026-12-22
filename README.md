@@ -59,7 +59,7 @@ hopen open https://example.com
 
 - A text file opens in an editor inside herdr (see "Text files").
 - Any other file opens in its default app, a directory in the file manager, a URL in the browser.
-- An executable, a script (`#!` first line) or an `.app` bundle is shown in the file manager, never run.
+- Outside the editor rule (a binary file, or `hopen open` outside herdr), an executable, a script (`#!` first line) or an `.app` bundle is shown in the file manager, never run.
 - So is a file whose default app would run code: `.command`, `.terminal`, `.tool`, `.jar`, `.fileloc`, `.inetloc`, `.workflow`, `.pkg`, `.mpkg`, `.prefPane`, `.saver`, `.mobileconfig`, `.desktop` and `.AppImage`, also through a symlink.
 - A missing path, or any other problem, shows a herdr notification.
 
@@ -68,7 +68,7 @@ hopen open https://example.com
 A file opens in an editor when its first 8 KB hold UTF-8 text. `.html`, `.htm`, `.svg` and `.pdf` files open in their default app instead.
 
 - The editor opens to the right of the pane you clicked in, or in a new tab, and gets the focus. It closes when you quit the editor.
-- The editor is `$VISUAL`, then `$EDITOR`, then `vim`, as your login shell sets them. hopen asks the shell, so values set in `~/.zshrc` count.
+- The editor is `$VISUAL`, then `$EDITOR`, then `vim`, as your login shell sets them. hopen asks the shell, so values set in `~/.zshrc` count. The value is split on spaces, so an editor path with a space in it does not work.
 - `vi`, `vim`, `nvim`, `nano`, `emacs`, `micro` and `kak` start at the clicked line.
 - The file opens on the machine that runs the pane, so you edit the original even when you watch the pane from another machine.
 - Scripts open in the editor too. The editor does not run them.
