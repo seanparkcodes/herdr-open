@@ -42,7 +42,7 @@ pub fn is_text(path: &Path) -> bool {
     }
     match std::str::from_utf8(&head) {
         Ok(_) => true,
-        // Past the window, only a character still cut by the read's own end is let through.
+        // Valid through the window: whatever follows it, even a character the read cut, does not count.
         Err(e) => e.valid_up_to() >= WINDOW && (e.error_len().is_some() || head.len() == WINDOW + 3),
     }
 }

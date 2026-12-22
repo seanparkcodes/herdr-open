@@ -262,7 +262,7 @@ If `T` does not have hopen installed, `invoke` fails, and `S` shows a notificati
 ```toml
 id = "agent.hopen"
 name = "hopen"
-version = "1.1.0"
+version = "1.1.1"
 min_herdr_version = "0.9.5"
 description = "Open file paths and URLs from agent output, also from remote machines"
 platforms = ["macos", "linux"]
